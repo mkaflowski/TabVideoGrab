@@ -24,9 +24,14 @@ const saveChoices = () => {
 const choiceFor = (item) => {
   const c = choices[item.url] || {};
   const audio = item.audioTracks.some((t) => t.id === c.audio) ? c.audio : '';
-  const sub = item.subTracks.some((t) => t.id === c.sub) ? c.sub : '';
-  return { audio, sub };
+  // dawniej jeden wybór (c.sub), teraz lista (c.subs)
+  const saved = Array.isArray(c.subs) ? c.subs : c.sub ? [c.sub] : [];
+  const subs = saved.filter((id) => item.subTracks.some((t) => t.id === id));
+  return { audio, subs };
 };
+// Rozwinięte listy napisów, filtr i przewinięcie – tylko w tym okienku
+const subsOpen = new Set();
+const subsFilter = {};
 
 // Uruchamiane w folderze dodatku (tym, z którego wczytano manifest.json)
 const INSTALL_CMD = 'powershell -ExecutionPolicy Bypass -File .\\host\\install.ps1';
@@ -92,10 +97,34 @@ function tracksRow(item) {
     parts.push(`<label>${esc(VG.t('audioLabel'))}<select data-audio="${item.id}" data-url="${esc(item.url)}">${opts}</select></label>`);
   }
   if (item.subTracks.length) {
-    const opts =
-      `<option value="">${esc(VG.t('noSubs'))}</option>` +
-      item.subTracks.map((t) => `<option value="${esc(t.id)}"${c.sub === t.id ? ' selected' : ''}>${esc(t.label)}</option>`).join('');
-    parts.push(`<label>${esc(VG.t('subsLabel'))}<select data-sub="${item.id}" data-url="${esc(item.url)}">${opts}</select></label>`);
+    const picked = item.subTracks.filter((t) => c.subs.includes(t.id));
+    const summary = !picked.length
+      ? VG.t('noSubs')
+      : picked.length === 1
+      ? picked[0].label
+      : VG.t('subsPicked', { n: picked.length }) + ': ' + picked.map((t) => t.label).join(', ');
+    const f = (subsFilter[item.id] || '').toLowerCase();
+    const rows = item.subTracks
+      .map(
+        (t) =>
+          `<label class="sub-opt"${f && !t.label.toLowerCase().includes(f) && !c.subs.includes(t.id) ? ' hidden' : ''}>` +
+          `<input type="checkbox" data-sub="${item.id}" data-url="${esc(item.url)}" value="${esc(t.id)}"${c.subs.includes(t.id) ? ' checked' : ''}>` +
+          `<span>${esc(t.label)}</span></label>`
+      )
+      .join('');
+    const filter =
+      item.subTracks.length > 10
+        ? `<input class="filter" data-subfilter="${item.id}" placeholder="${esc(VG.t('searchList', { n: item.subTracks.length }))}" value="${esc(subsFilter[item.id] || '')}">`
+        : '';
+    const tools = `<div class="subs-tools">${filter}${
+      picked.length ? `<button class="link" data-subsclear="${item.id}" data-url="${esc(item.url)}">${esc(VG.t('subsNone'))}</button>` : ''
+    }</div>`;
+    parts.push(
+      `<div class="subs-field"><span>${esc(VG.t('subsLabel'))}</span>` +
+        `<details class="subs-pick" data-subs="${item.id}"${subsOpen.has(item.id) ? ' open' : ''}>` +
+        `<summary title="${esc(summary)}">${esc(summary)}</summary>` +
+        `<div class="subs-pop">${tools}<div class="subs-list" data-subslist="${item.id}">${rows}</div></div></details></div>`
+    );
   }
   return parts.length ? `<div class="tracks">${parts.join('')}</div>` : '';
 }
@@ -220,25 +249,45 @@ async function refresh() {
       `<div class="foot">${esc(VG.t('footer'))}</div>`
     : `<div class="empty"><b>${esc(VG.t('emptyTitle'))}</b>${VG.t('emptyText')}</div>`;
   if (listHtml !== lastListHtml) {
+    const scroll = {};
+    for (const el of $list.querySelectorAll('[data-subslist]')) scroll[el.dataset.subslist] = el.scrollTop;
     $list.innerHTML = listHtml;
     lastListHtml = listHtml;
+    for (const el of $list.querySelectorAll('[data-subslist]')) if (scroll[el.dataset.subslist]) el.scrollTop = scroll[el.dataset.subslist];
   }
 }
 
 // Aktualny wybór z list rozwijanych danej pozycji
 function currentChoice(itemId) {
   const a = document.querySelector(`select[data-audio="${itemId}"]`);
-  const s = document.querySelector(`select[data-sub="${itemId}"]`);
-  return { audioId: a ? a.value : '', subId: s ? s.value : '' };
+  const subIds = [...document.querySelectorAll(`input[data-sub="${itemId}"]:checked`)].map((x) => x.value);
+  return { audioId: a ? a.value : '', subIds };
 }
+
+// otwarcie/zamknięcie listy napisów (zdarzenie toggle nie bąbelkuje)
+document.addEventListener(
+  'toggle',
+  (e) => {
+    const el = e.target;
+    if (!el.matches || !el.matches('details[data-subs]')) return;
+    // toggle przychodzi też po odtworzeniu otwartej listy przy przerysowaniu – wtedy nic się nie zmienia
+    if (el.open === subsOpen.has(el.dataset.subs)) return;
+    if (el.open) subsOpen.add(el.dataset.subs);
+    else subsOpen.delete(el.dataset.subs);
+    lastListHtml = '';
+  },
+  true
+);
 
 document.addEventListener('input', (e) => {
   const el = e.target;
-  if (!el.matches('input[data-filter]')) return;
-  entryFilter[el.dataset.filter] = el.value;
+  if (!el.matches('input[data-filter], input[data-subfilter]')) return;
+  const sel = el.dataset.filter !== undefined ? `input[data-filter="${el.dataset.filter}"]` : `input[data-subfilter="${el.dataset.subfilter}"]`;
+  if (el.dataset.filter !== undefined) entryFilter[el.dataset.filter] = el.value;
+  else subsFilter[el.dataset.subfilter] = el.value;
   lastListHtml = '';
   refresh().then(() => {
-    const again = document.querySelector(`input[data-filter="${el.dataset.filter}"]`);
+    const again = document.querySelector(sel);
     if (again) {
       again.focus();
       again.setSelectionRange(again.value.length, again.value.length);
@@ -248,11 +297,14 @@ document.addEventListener('input', (e) => {
 
 document.addEventListener('change', (e) => {
   const el = e.target;
-  if (!el.matches('select[data-audio], select[data-sub]')) return;
+  if (!el.matches('select[data-audio], input[data-sub]')) return;
   const url = el.dataset.url;
   choices[url] = choices[url] || {};
   if (el.dataset.audio) choices[url].audio = el.value;
-  else choices[url].sub = el.value;
+  else {
+    choices[url].subs = currentChoice(el.dataset.sub).subIds;
+    delete choices[url].sub;
+  }
   saveChoices();
   lastListHtml = '';
   refresh();
@@ -283,6 +335,14 @@ document.addEventListener('click', async (e) => {
     b.textContent = '…';
     const r = await browser.runtime.sendMessage({ type: 'analyze-entry', tabId, itemId, entryId });
     if (r && r.error) alert(r.error);
+  } else if (b.dataset.subsclear) {
+    const url = b.dataset.url;
+    choices[url] = { ...(choices[url] || {}), subs: [] };
+    delete choices[url].sub;
+    saveChoices();
+    lastListHtml = '';
+    refresh();
+    return;
   } else if (b.dataset.cancel) {
     await browser.runtime.sendMessage({ type: 'cancel', jobId: b.dataset.cancel });
   } else if (b.dataset.copy !== undefined) {

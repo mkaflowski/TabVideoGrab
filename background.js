@@ -831,7 +831,7 @@ async function runHls(job, item, option) {
   if (multi) job.note = ffmpegNote(job.files, makeName(item, option, 'mp4', ' merged'));
   else if (tracks[0].ext === 'ts')
     job.note = `ffmpeg -i "${job.files[0]}" -c copy "${job.files[0].replace(/\.ts$/, '.mp4')}"`;
-  if (job.choice.subTrack) await downloadSubtitle(job, item, option, job.choice.subTrack);
+  for (const sub of job.choice.subTracks) await downloadSubtitle(job, item, option, sub);
 }
 
 async function runDash(job, item, option) {
@@ -862,7 +862,7 @@ async function runDash(job, item, option) {
     }
   }
   if (multi) job.note = ffmpegNote(job.files, makeName(item, option, 'mp4', ' merged'));
-  if (job.choice.subTrack) await downloadSubtitle(job, item, option, job.choice.subTrack);
+  for (const sub of job.choice.subTracks) await downloadSubtitle(job, item, option, sub);
 }
 
 async function runFile(job, item, option) {
@@ -1078,10 +1078,10 @@ function ytParams(item, option, choice) {
   const track = choice && choice.audio && tracks.some((t) => t.id === choice.audio) ? choice.audio : '';
   const def = tracks.find((t) => t.isDefault);
   const selector = VG.yt.selector(option, item._ytAudios || [], track);
-  const sub = choice && choice.subTrack;
+  const subs = (choice && choice.subTracks) || [];
   let suffix = option.ytSuffix || '';
   if (track && (!def || def.id !== track)) suffix = (suffix + ' ' + track).trim();
-  return { selector, suffix, subs: sub ? { lang: sub.lang, auto: !!sub.auto } : null };
+  return { selector, suffix, subs: subs.map((x) => ({ lang: x.lang, auto: !!x.auto })) };
 }
 
 function runYoutube(job, item, option) {
@@ -1114,7 +1114,12 @@ function findItem(tabId, itemId) {
   return null;
 }
 
-function startJob(tabId, itemId, optionId, audioId, subId) {
+function pickSubs(item, subIds) {
+  const ids = Array.isArray(subIds) ? subIds : subIds ? [subIds] : [];
+  return (item.subTracks || []).filter((x) => ids.includes(x.id));
+}
+
+function startJob(tabId, itemId, optionId, audioId, subIds) {
   const item = findItem(tabId, itemId);
   if (!item) throw new Error(VG.t('errNoItem'));
   const option = item.options.find((o) => o.id === optionId);
@@ -1136,14 +1141,14 @@ function startJob(tabId, itemId, optionId, audioId, subId) {
     keyCache: new Map(),
     choice: {
       audio: audioId && (item.audioTracks || []).some((t) => t.id === audioId) ? audioId : '',
-      subTrack: (subId && (item.subTracks || []).find((x) => x.id === subId)) || null,
+      subTracks: pickSubs(item, subIds),
     },
   };
   if (job.choice.audio) {
     const tr = item.audioTracks.find((t) => t.id === job.choice.audio);
     if (tr && !tr.isDefault) job.label += ' · ' + tr.label;
   }
-  if (job.choice.subTrack) job.label += VG.t('jobSubs', { label: job.choice.subTrack.label });
+  if (job.choice.subTracks.length) job.label += VG.t('jobSubs', { label: job.choice.subTracks.map((x) => x.label).join(', ') });
   jobs.set(job.id, job);
   const run =
     item.kind === 'hls' ? runHls : item.kind === 'dash' ? runDash : item.kind === 'youtube' ? runYoutube : runFile;
@@ -1267,8 +1272,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       const item = findItem(msg.tabId, msg.itemId);
       const option = item && item.options.find((o) => o.id === msg.optionId);
       if (!item || !option) return Promise.resolve('');
-      const sub = (msg.subId && (item.subTracks || []).find((x) => x.id === msg.subId)) || null;
-      const yt = ytParams(item, option, { audio: msg.audioId, subTrack: sub });
+      const yt = ytParams(item, option, { audio: msg.audioId, subTracks: pickSubs(item, msg.subIds || msg.subId) });
       const js = native.info && native.info.jsRuntime ? String(native.info.jsRuntime).split(':')[0] : '';
       return Promise.resolve(
         VG.yt.command(item.ytId, yt.selector, yt.suffix, yt.subs, { cookies: !!item.needsCookies, js: js === 'deno' ? '' : js })
@@ -1281,7 +1285,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     }
     case 'download':
       try {
-        return Promise.resolve({ jobId: startJob(msg.tabId, msg.itemId, msg.optionId, msg.audioId, msg.subId) });
+        return Promise.resolve({ jobId: startJob(msg.tabId, msg.itemId, msg.optionId, msg.audioId, msg.subIds || msg.subId) });
       } catch (e) {
         return Promise.resolve({ error: e.message });
       }

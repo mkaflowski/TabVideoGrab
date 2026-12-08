@@ -322,10 +322,18 @@ def _run_download(job, yt, msg, out_dir, cookies):
     vid = youtube_id(msg["url"])
     if vid:
         args += ["--match-filter", "id=%s" % vid]
-    subs = msg.get("subs") or {}
-    lang = re.sub(r"[^\w-]", "", str(subs.get("lang") or ""))
-    if lang:
-        args += ["--write-auto-subs" if subs.get("auto") else "--write-subs", "--sub-langs", lang, "--convert-subs", "srt"]
+    # napisy: lista [{lang, auto}] (starsze wersje dodatku wysyłały pojedynczy obiekt)
+    subs = msg.get("subs") or []
+    if isinstance(subs, dict):
+        subs = [subs]
+    subs = [s for s in subs if isinstance(s, dict) and re.sub(r"[^\w-]", "", str(s.get("lang") or ""))]
+    if subs:
+        langs = list(dict.fromkeys(re.sub(r"[^\w-]", "", str(s["lang"])) for s in subs))
+        if any(not s.get("auto") for s in subs):
+            args.append("--write-subs")
+        if any(s.get("auto") for s in subs):
+            args.append("--write-auto-subs")
+        args += ["--sub-langs", ",".join(langs), "--convert-subs", "srt"]
     args.append(msg["url"])
     # identyfikatory formatów z pierwszej alternatywy selektora (np. "337+251-1") – do liczenia części
     wanted = [re.sub(r"\[.*?\]", "", x) for x in (msg.get("format") or "").split("/")[0].split("+")]
